@@ -1,5 +1,6 @@
 #include "service.h"
 #include "cf_ref.h"
+#include "global_hotkey.h"
 #include "macos.h"
 #include "overlay.h"
 #include "switching.h"
@@ -18,6 +19,12 @@
 
 namespace spacewing::switcher {
 namespace {
+unsigned modifiers(CGEventFlags flags) {
+    return ((flags & kCGEventFlagMaskAlternate) ? Option : 0u) |
+           ((flags & kCGEventFlagMaskShift) ? Shift : 0u) |
+           ((flags & kCGEventFlagMaskControl) ? Control : 0u) |
+           ((flags & kCGEventFlagMaskCommand) ? CommandKey : 0u);
+}
 template <typename T> T symbol(const char *name) {
     static void *library = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight",
                                   RTLD_LAZY | RTLD_LOCAL);
@@ -248,6 +255,8 @@ struct Service::Impl : std::enable_shared_from_this<Service::Impl> {
     Options options{false, Scope::CurrentDesktop};
     Controller controller;
     Keyboard keyboard;
+    std::map<uint64_t, Shortcut> registrations;
+    std::set<uint64_t> pressed;
     CFMachPortRef tap = nullptr;
     CFRunLoopSourceRef source = nullptr;
     dispatch_queue_t worker =
@@ -273,10 +282,11 @@ struct Service::Impl : std::enable_shared_from_this<Service::Impl> {
         loading = false;
         controller.cancel();
         keyboard.cancel(); // Keep swallowed key-downs paired with their key-ups.
+        if (!keyboard.needsListener())
+            endListening();
         overlay.hide();
     }
-    void stop() {
-        cancel();
+    void endListening() {
         if (source) {
             CFRunLoopRemoveSource(CFRunLoopGetMain(), source, kCFRunLoopCommonModes);
             CFRelease(source);
@@ -287,18 +297,22 @@ struct Service::Impl : std::enable_shared_from_this<Service::Impl> {
             CFRelease(tap);
             tap = nullptr;
         }
+    }
+    void stop() {
         keyboard.reset();
+        cancel();
+        for (const auto &[token, shortcut] : registrations)
+            removeGlobalHotkey(token);
+        registrations.clear();
+        pressed.clear();
         auto center = NSWorkspace.sharedWorkspace.notificationCenter;
         for (id observer in observers)
             [center removeObserver:observer];
         [observers removeAllObjects];
     }
-    void start() {
+    void listen() {
         if (tap)
             return;
-        if (!trusted())
-            throw std::runtime_error(
-                "Window switching requires Accessibility access; grant access and restart.");
         const auto mask = CGEventMaskBit(kCGEventKeyDown) | CGEventMaskBit(kCGEventKeyUp) |
                           CGEventMaskBit(kCGEventFlagsChanged);
         tap = CGEventTapCreate(kCGSessionEventTap, kCGHeadInsertEventTap, kCGEventTapOptionDefault,
@@ -308,12 +322,64 @@ struct Service::Impl : std::enable_shared_from_this<Service::Impl> {
                 "Cannot install window switcher keyboard handler; check Accessibility access.");
         source = CFMachPortCreateRunLoopSource(nullptr, tap, 0);
         if (!source) {
-            stop();
+            endListening();
             throw std::runtime_error("Cannot install window switcher run-loop source");
         }
         CFRunLoopAddSource(CFRunLoopGetMain(), source, kCFRunLoopCommonModes);
         CGEventTapEnable(tap, true);
+    }
+    void hotkey(uint64_t token, bool down) {
+        if (!down) {
+            pressed.erase(token);
+            return;
+        }
+        if (!pressed.insert(token).second)
+            return;
+        try {
+            auto shortcut = registrations.at(token);
+            if (host.unavailable()) {
+                host.blockedShortcut(shortcut);
+                return;
+            }
+            // Carbon owns the opening stroke, including repeats and key-up.
+            // The tap owns subsequent picker input only. Check flags again
+            // after attaching it so a very short modifier hold still commits.
+            listen();
+            enqueue(keyboard.open(shortcut));
+            auto flags = CGEventSourceFlagsState(kCGEventSourceStateCombinedSessionState);
+            enqueue(keyboard.handle({InputType::Modifiers, Key::Other, modifiers(flags)}, false));
+        } catch (const std::exception &error) {
+            cancel();
+            report(error.what());
+        }
+    }
+    void start(const Shortcuts &shortcuts, const std::function<void()> &commit) {
+        if (!trusted())
+            throw std::runtime_error(
+                "Window switching requires Accessibility access; grant access and restart.");
         auto weak = weak_from_this();
+        std::map<uint64_t, Shortcut> next;
+        try {
+            for (auto shortcut : openingChords(shortcuts)) {
+                auto mods = shortcut.modifiers;
+                GlobalChord chord{unsigned(shortcut.key), bool(mods & Control), bool(mods & Shift),
+                                  bool(mods & Option), bool(mods & CommandKey)};
+                auto token = addGlobalHotkey(chord, shortcut.text(), [weak](uint64_t id, bool down) {
+                    if (auto self = weak.lock())
+                        self->hotkey(id, down);
+                });
+                next.emplace(token, shortcut);
+            }
+            commit();
+        } catch (...) {
+            for (const auto &[token, shortcut] : next)
+                removeGlobalHotkey(token);
+            throw;
+        }
+        stop();
+        registrations.swap(next);
+        if (registrations.empty())
+            return;
         auto center = NSWorkspace.sharedWorkspace.notificationCenter;
         for (NSNotificationName name in @[
                  NSWorkspaceActiveSpaceDidChangeNotification,
@@ -353,19 +419,35 @@ struct Service::Impl : std::enable_shared_from_this<Service::Impl> {
                                                       queue:NSOperationQueue.mainQueue
                                                  usingBlock:^(NSNotification *) {
                                                    if (auto self = weak.lock()) {
-                                                       self->cancel();
                                                        self->keyboard.reset();
+                                                       self->pressed.clear();
+                                                       self->cancel();
                                                    }
                                                  }]];
         }
     }
+    void enqueue(Decision decision) {
+        if (decision.intent == Intent::Commit)
+            finishing = true;
+        if (decision.intent == Intent::None && keyboard.needsListener())
+            return;
+        auto weak = weak_from_this();
+        const auto token = generation;
+        dispatch_async(dispatch_get_main_queue(), ^{
+          if (auto self = weak.lock(); self && self->generation == token) {
+              if (!self->keyboard.needsListener())
+                  self->endListening();
+              if (decision.intent != Intent::None)
+                  self->accept(decision.intent, decision.mode);
+          }
+        });
+    }
     static CGEventRef event(CGEventTapProxy, CGEventType type, CGEventRef event, void *context) {
         auto &self = *static_cast<Impl *>(context);
         if (type == kCGEventTapDisabledByTimeout || type == kCGEventTapDisabledByUserInput) {
-            self.cancel();
             self.keyboard.reset();
-            if (self.tap)
-                CGEventTapEnable(self.tap, true);
+            self.pressed.clear();
+            self.cancel();
             return event;
         }
         const auto flags = CGEventGetFlags(event);
@@ -374,23 +456,11 @@ struct Service::Impl : std::enable_shared_from_this<Service::Impl> {
                     : type == kCGEventKeyUp ? InputType::Up
                                             : InputType::Modifiers,
                     static_cast<Key>(code),
-                    ((flags & kCGEventFlagMaskAlternate) ? Option : 0u) |
-                        ((flags & kCGEventFlagMaskShift) ? Shift : 0u) |
-                        ((flags & kCGEventFlagMaskControl) ? Control : 0u) |
-                        ((flags & kCGEventFlagMaskCommand) ? CommandKey : 0u),
+                    modifiers(flags),
                     CGEventGetIntegerValueField(event, kCGKeyboardEventAutorepeat) != 0};
         try {
             const auto decision = self.keyboard.handle(input, self.host.unavailable());
-            if (decision.intent == Intent::Commit)
-                self.finishing = true;
-            if (decision.intent != Intent::None) {
-                auto weak = self.weak_from_this();
-                const auto generation = self.generation;
-                dispatch_async(dispatch_get_main_queue(), ^{
-                  if (auto owner = weak.lock(); owner && owner->generation == generation)
-                      owner->accept(decision.intent, decision.mode);
-                });
-            }
+            self.enqueue(decision);
             return decision.consume ? nullptr : event;
         } catch (...) {
             self.cancel();
@@ -526,15 +596,21 @@ struct Service::Impl : std::enable_shared_from_this<Service::Impl> {
 
 Service::Service(Host host) : impl_(std::make_shared<Impl>(std::move(host))) {}
 Service::~Service() { impl_->stop(); }
-void Service::configure(Options options) {
+void Service::configure(Options options, const std::function<void()> &commit) {
     validateShortcuts(options.shortcuts);
-    if (options == impl_->options && (!options.enabled || impl_->tap))
+    if (options == impl_->options) {
+        commit();
         return;
-    if (options.enabled)
-        impl_->start(); // Failed installation leaves the previous options intact.
-    else
+    }
+    if (options.enabled && (!impl_->options.enabled || options.shortcuts != impl_->options.shortcuts))
+        impl_->start(options.shortcuts, commit);
+    else if (!options.enabled) {
+        commit();
         impl_->stop();
-    impl_->cancel();
+    } else {
+        commit();
+        impl_->cancel();
+    }
     impl_->keyboard.configure(options.shortcuts, options.layout);
     impl_->controller.setLayout(options.layout);
     impl_->options = options;
@@ -545,5 +621,5 @@ bool Service::busy() const {
     return impl_->loading || impl_->controller.phase() != Phase::Idle || impl_->keyboard.active() ||
            impl_->finishing || impl_->activating;
 }
-bool Service::running() const { return impl_->tap && CGEventTapIsEnabled(impl_->tap); }
+bool Service::running() const { return impl_->options.enabled; }
 } // namespace spacewing::switcher

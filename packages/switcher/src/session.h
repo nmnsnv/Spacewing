@@ -64,11 +64,14 @@ struct Decision {
 // Runs synchronously in the event tap; native work runs outside the callback.
 class Keyboard {
 public:
+    // macOS owns the initial key-up. Only subsequent picker keys need pairing.
+    Decision open(Shortcut shortcut);
     Decision handle(Input event, bool blocked);
     void configure(const Shortcuts &shortcuts, Layout layout = Layout::Grid);
     void cancel() { active_ = false; }
     void reset();
     bool active() const { return active_; }
+    bool needsListener() const;
 
 private:
     bool active_ = false;

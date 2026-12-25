@@ -108,6 +108,17 @@ bool matchesShortcut(Shortcut shortcut, Key key, unsigned modifiers) {
            (modifiers & shortcut.modifiers) == shortcut.modifiers &&
            (modifiers & ~(shortcut.modifiers | Shift)) == 0;
 }
+std::vector<Shortcut> openingChords(const Shortcuts &shortcuts) {
+    std::vector<Shortcut> chords;
+    for (auto shortcut : shortcuts) {
+        if (!shortcut.enabled())
+            continue;
+        chords.push_back(shortcut);
+        if (!(shortcut.modifiers & Shift))
+            chords.push_back({shortcut.modifiers | Shift, shortcut.key});
+    }
+    return chords;
+}
 void validateShortcuts(const Shortcuts &shortcuts) {
     for (size_t i = 0; i < shortcuts.size(); ++i) {
         const auto shortcut = shortcuts[i];

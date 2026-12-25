@@ -53,6 +53,11 @@ std::optional<WindowID> Session::commit() {
     cancel();
     return result;
 }
+Decision Keyboard::open(Shortcut shortcut) {
+    const auto result = handle({InputType::Down, shortcut.key, shortcut.modifiers}, false);
+    handle({InputType::Up, shortcut.key}, false);
+    return result;
+}
 Decision Keyboard::handle(Input event, bool blocked) {
     const auto code = static_cast<unsigned>(event.key);
     const bool owned = code < held_.size() && held_[code];
@@ -120,6 +125,9 @@ Decision Keyboard::handle(Input event, bool blocked) {
         return {false, Intent::Cancel};
     }
     return {};
+}
+bool Keyboard::needsListener() const {
+    return active_ || std::any_of(held_.begin(), held_.end(), [](bool held) { return held; });
 }
 void Keyboard::configure(const Shortcuts &shortcuts, Layout layout) {
     validateShortcuts(shortcuts);

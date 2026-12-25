@@ -36,6 +36,13 @@ the prompt. If the app is not listed, use **+** and select it in the build direc
 A permission granted to a terminal is not necessarily a grant to an app opened
 through Finder. Reloading config and running CLI commands do not trigger prompts.
 
+On macOS 27.3 and later, look for **System & App Protection Override** in
+**Privacy & Security**. macOS can show a live activity for keyboard, mouse or
+app access. See [Apple's guide to choosing which apps to allow](https://support.apple.com/en-us/149699).
+Spacewing queries the focused window for desktop actions and uses Accessibility to
+list windows and raise the selection when you invoke the picker. Screen Recording
+access is optional and used for live previews.
+
 There is no login service or automatic startup. To select a different config:
 
 ~~~sh
@@ -218,6 +225,12 @@ yourself; Spacewing does not rewrite macOS keyboard settings.
 
 ## Window switching
 
+While idle, Spacewing registers only the configured shortcuts and their Shift
+reversals with macOS. The picker attaches a keyboard event tap for navigation,
+cancellation and modifier release. It removes the tap when the session ends and
+the last key it consumed is released. No typed text is saved. Disabling **Enable
+window switcher** leaves desktop shortcuts available.
+
 Choose **Window layout** in Settings, or edit **~/.spacewing** under **[switcher]**:
 
 ~~~toml
@@ -306,7 +319,7 @@ selected window; it does not move the window between desktops.
 
 A desktop action, desktop change, config change affecting the switcher, shortcut
 recording, or sleep cancels an open picker and queued gestures. While a desktop
-operation is in flight, new switcher gestures pass through. During discovery or
+operation is in flight, registered switcher shortcuts are ignored. During discovery or
 window activation, complete gestures are queued and processed in order. Activation
 is complete only after the exact selected window is confirmed focused; a failure
 reports an error and clears queued gestures. Already queued gestures reuse the
@@ -322,7 +335,7 @@ remain available.
 | --- | --- | --- |
 | **packages/workspace** | Desktop requests, shortcut parsing/registration, gestures, native Spaces, window moves, and workspace tests | shared |
 | **packages/switcher** | Window selection, keyboard state, discovery/activation, overlay, and switcher tests | shared for its macOS service |
-| **packages/shared** | Error/result types, Core Foundation ownership, main-thread dispatch, Accessibility, and application activation | Standard library and macOS frameworks |
+| **packages/shared** | Error/result types, Core Foundation ownership, global hotkey registration, main-thread dispatch, Accessibility, and application activation | Standard library and macOS frameworks |
 | **src** | Combined CLI, TOML schema/persistence, IPC protocol, Settings/menu, and runtime composition | Public APIs of the packages |
 
 Workspace and switcher have no dependency on each other or on **src/**. Shared has
@@ -450,8 +463,9 @@ check whether another application owns a shortcut.
 Workspace commands return after observing the target native Space, or immediately
 at a boundary. The verify flag prints the native ID and dispatch/completion timings.
 These timings are **not** measurements of rendered pixels or input readiness.
-Dry-run resolves the target and builds events without moving windows, posting
-gestures, or moving the pointer. It still needs Accessibility to identify focus.
+Dry-run checks the destination and prepares the gesture or checks the title bar
+and Mission Control shortcut. It leaves windows and the pointer in place and
+posts no events. It still needs Accessibility to identify focus.
 
 Exit codes: 0 success/no-op, 1 platform error, 64 usage, 69 resident unavailable,
 75 timeout/interruption/busy, 77 permission denied, 78 configuration error.
@@ -469,24 +483,36 @@ CLI client does not need a separate grant.
   execute in order, up to 32; destinations are resolved when each action starts.
 - Left/right follow Mission Control order without wrapping, including fullscreen
   Spaces. Carrying requires a window assigned only to the current Space.
-- Carrying a regular window moves **one focused window**, observes its membership,
-  follows it, and restores focus. It can float over a fullscreen app on the
-  neighboring Space, and can be carried back out. It avoids an extra gesture if
-  macOS already followed the move.
-  A failed move does not trigger a switch. An interruption after moving reports
-  the partial result without trying to undo it.
+- Carrying moves **one focused window**. Spacewing checks that the target Space
+  is active and the window belongs only to that Space before restoring focus.
+  An interruption reports the partial result without attempting to undo it.
 - Carrying a fullscreen window is unsupported. Its window and Space stay in place.
 - Gestures follow the pointer at the macOS level. Spacewing temporarily routes it
   to the chosen display when necessary and restores it unless you moved it yourself.
 - The resident stays windowless. Settings runs in an on-demand helper, so empty
   desktop handling does not bring the settings window forward.
 
-The backend sends native Dock gestures and uses WindowServer operations to carry
-windows between Spaces. Fullscreen destinations use a direct Space-membership
-operation because the managed desktop move rejects ordinary windows such as
-Terminal's. The controller waits until membership belongs only to the destination
-before following and raising the window. It runs with SIP enabled and needs Accessibility access.
-It does not require screen capture access or change window sizes or desktop counts.
+### Carrying windows on macOS 27.3 and later
+
+The old WindowServer move operations still appear available on 27.3.1 but can
+leave the window on its original Space. Spacewing holds a clear point on the
+focused window's title bar and sends the configured Mission Control shortcut.
+It releases the mouse and restores the pointer unless you moved it. The desktop
+switch and move happen together, so a failed drag may leave the window behind.
+Spacewing verifies the result and never sends an extra switch to retry the drag.
+
+Enable **Move left a space** and **Move right a space** under **System Settings →
+Keyboard → Keyboard Shortcuts → Mission Control**. Give each a modifier and a
+shortcut distinct from Spacewing's. Spacewing reads these settings on each carry.
+Run **./build/spacewing doctor** to check both directions and the last workspace
+error. A window needs a visible, accessible title bar. Release the mouse before
+using a carry shortcut. Only moves between neighboring regular desktops are
+supported on this path. Ordinary switching still includes fullscreen Spaces.
+
+Earlier versions of macOS use the native move operation and follow only after
+the move succeeds. Regular windows can float over neighboring fullscreen apps
+and be carried back out on that path. Both methods work with SIP enabled and
+require no screen capture access.
 
 ## Validation
 
@@ -533,9 +559,11 @@ The following checks cover live behavior beyond the automated suite:
    A held shortcut should move once.
 4. Carry the terminal both ways and type immediately after landing. Check visual
    latency and keyboard focus; test two windows of the same app.
-   Carry a regular window onto a fullscreen app's Space; confirm it floats above
-   the app, accepts typing, and can be carried back out. With the fullscreen app
-   focused, try carrying both ways; confirm the window and Space stay in place.
+   On macOS 27.3 or later, check rapid carries in both directions with Terminal
+   and a browser. Confirm the window keeps its size and a fullscreen neighbor
+   stops the carry. On earlier systems carry a regular window onto a fullscreen
+   app's Space and back. With the fullscreen app focused, try carrying both ways
+   and confirm the window and Space stay in place.
 5. On multiple displays, leave the pointer away from the focused window. Test both
    separate and shared Spaces, and empty desktops without bounce-back.
 6. Change shortcuts through Settings and the file. Try a duplicate binding and an

@@ -1,7 +1,9 @@
 #include "native.h"
+#include "drag.h"
 #include "window_move.h"
 #import <AppKit/AppKit.h>
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <dlfcn.h>
 #include <set>
@@ -238,17 +240,30 @@ std::string osVersion() {
     text.resize(strlen(text.c_str()));
     return text;
 }
+static std::pair<int, int> systemVersion(const std::string &version) {
+    const auto end = version.data() + version.size();
+    auto cursor = version.data();
+    auto component = [&] {
+        int value = 0;
+        auto result = std::from_chars(cursor, end, value);
+        if (result.ec != std::errc{} || value < 0 || (result.ptr != end && *result.ptr != '.'))
+            throw Error("Invalid OS version");
+        cursor = result.ptr;
+        return value;
+    };
+    int major = component();
+    if (!major)
+        throw Error("Invalid OS version");
+    if (cursor == end)
+        return {major, 0};
+    ++cursor;
+    return {major, component()};
+}
 bool needsAugmentation(const std::string &version) {
-    size_t consumed = 0;
-    int major = 0;
-    try {
-        major = std::stoi(version, &consumed);
-    } catch (...) {
-        throw Error("Invalid OS version");
-    }
-    if (major < 1 || (consumed < version.size() && version[consumed] != '.'))
-        throw Error("Invalid OS version");
-    return major >= 27;
+    return systemVersion(version) >= std::pair{27, 0};
+}
+bool needsTitleBarDrag(const std::string &version) {
+    return systemVersion(version) >= std::pair{27, 3};
 }
 std::optional<Window> focusedWindow() {
     if (!trusted())
@@ -316,7 +331,7 @@ PointerRoute::~PointerRoute() {
 std::string diagnostics() {
     std::string result =
         "macOS: " + osVersion() + "\nAccessibility: " + (trusted() ? "granted" : "not granted") +
-        "\nNative window move: " + (canMoveWindows() ? "available" : "unavailable") + "\n";
+        "\n" + moveDiagnostics() + "\n";
     try {
         result += snapshot(cursorDisplay()).summary() + "\n";
     } catch (const std::exception &e) {

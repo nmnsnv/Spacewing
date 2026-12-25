@@ -24,7 +24,9 @@ struct MoveActions {
     std::function<double()> now;
     std::function<void()> wait;
 };
-void carryWindow(const MovePlan &plan, const MoveActions &actions);
+enum class MoveMethod { Native, TitleBarDrag };
+void carryWindow(const MovePlan &plan, const MoveActions &actions,
+                 MoveMethod method = MoveMethod::Native);
 struct Outcome {
     Reply reply;
     std::optional<Snapshot> landed;
@@ -38,5 +40,6 @@ public:
 
 private:
     std::string lastDisplay_;
+    std::optional<CGPoint> lastHold_;
 };
 } // namespace spacewing::workspace

@@ -45,7 +45,11 @@ void Runtime::start() {
                            switcherError_ = error;
                            status();
                        },
-                       [this] { landing_.reset(); }});
+                       [this] { landing_.reset(); },
+                       [this](switcher::Shortcut shortcut) {
+                           if (recording())
+                               recordedChord_ = shortcut.text();
+                       }});
     reload();
     watcher_ = watchConfig(path_, [this] { reload(); });
     observeWorkspace(
@@ -87,28 +91,36 @@ void Runtime::status() {
     if (text != "Ready")
         std::cerr << "spacewing: " << text << "\n";
 }
-void Runtime::configureSwitcher() {
-    auto options = active_.switcher;
-    options.enabled = options.enabled && trusted();
-    try {
-        switcher_->configure(options);
-        switcherError_.clear();
-    } catch (const std::exception &e) {
-        // A switcher failure must leave desktop shortcuts available.
-        switcherError_ = e.what();
-    }
+void Runtime::applyBindings(const Config &config, const std::function<void()> &commit) {
+    const bool authorized = trusted();
+    auto options = config.switcher;
+    options.enabled = options.enabled && authorized;
+    bindings_.apply(authorized ? config.shortcuts : Shortcuts{}, [&] {
+        try {
+            if (commit)
+                switcher_->configure(options, commit);
+            else
+                switcher_->configure(options);
+            switcherError_.clear();
+        } catch (const std::exception &e) {
+            // At startup a reserved switcher chord must leave desktop shortcuts
+            // available. During edits, preserve both sets of working bindings.
+            if (loaded_ || commit)
+                throw;
+            switcherError_ = e.what();
+        }
+    });
 }
 Reply Runtime::reload() {
     try {
         auto text = readFile(path_);
         auto config = parseConfig(text);
         // Read-only permission checks; the app does not repeatedly prompt or alter settings.
-        bindings_.apply(trusted() ? config.shortcuts : Shortcuts{});
+        applyBindings(config);
         source_ = std::move(text);
         active_ = config;
         loaded_ = true;
         configError_.clear();
-        configureSwitcher();
         status();
         return {0, "Loaded " + path_ + "\n"};
     } catch (const std::exception &e) {
@@ -144,10 +156,12 @@ void Runtime::execute(Command command, std::function<void(Reply)> completion) {
             } catch (const std::exception &e) {
                 outcome.reply = failure(e);
             }
-            mainAsync([this, outcome = std::move(outcome), completion]() mutable {
+            mainAsync([this, outcome = std::move(outcome), completion,
+                       diagnostic = command.name == "doctor"]() mutable {
                 if (outcome.landed)
                     landing_ = outcome.landed;
-                operationError_ = outcome.reply.error;
+                if (!diagnostic)
+                    operationError_ = outcome.reply.error;
                 status();
                 updateDesktopNumber();
                 completion(outcome.reply);
@@ -233,12 +247,11 @@ Reply Runtime::settingsRequest(const std::vector<std::string> &args) {
         const auto &text = args[2];
         auto config = parseConfig(text);
         PendingSave save(path_, text);
-        bindings_.apply(trusted() ? config.shortcuts : Shortcuts{}, [&] { save.commit(args[1]); });
+        applyBindings(config, [&] { save.commit(args[1]); });
         active_ = config;
         source_ = text;
         loaded_ = true;
         configError_.clear();
-        configureSwitcher();
         status();
         return {0, "Saved", "", {text, switcherError_}};
     }
@@ -301,6 +314,8 @@ Reply Runtime::handle(const std::vector<std::string> &args) {
                     reply.output += "Switcher error: " + switcherError_ + "\n";
                 if (!configError_.empty())
                     reply.output += "Config error: " + configError_ + "\n";
+                if (!operationError_.empty())
+                    reply.output += "Last workspace error: " + operationError_ + "\n";
             });
         }
         return reply;

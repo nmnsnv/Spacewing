@@ -29,7 +29,7 @@ private:
     void guardEmptyDesktop();
     void updateDesktopNumber();
     void status();
-    void configureSwitcher();
+    void applyBindings(const Config &config, const std::function<void()> &commit = {});
     bool recording();
     std::string path_;
     bool explicitConfig_;

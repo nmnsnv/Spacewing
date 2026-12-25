@@ -17,6 +17,7 @@ if(APPLE)
     enable_language(OBJCXX)
     add_library(spacewing_workspace STATIC
         src/controller.cc
+        src/drag.cc
         src/gesture.cc
         src/native.mm
         src/hotkeys.mm
@@ -27,7 +28,7 @@ if(APPLE)
     target_compile_options(spacewing_workspace PRIVATE -Wall -Wextra -Wpedantic
         -Wno-unused-parameter "$<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>")
     target_link_libraries(spacewing_workspace PUBLIC Spacewing::WorkspaceModel
-        Spacewing::SharedMacOS "-framework Carbon")
+        Spacewing::SharedMacOS)
 endif()
 
 if(PROJECT_IS_TOP_LEVEL)

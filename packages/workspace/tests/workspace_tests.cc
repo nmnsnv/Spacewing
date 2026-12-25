@@ -1,4 +1,5 @@
 #include "controller.h"
+#include "drag.h"
 #include "gesture.h"
 #include <iostream>
 #include <sstream>
@@ -80,6 +81,11 @@ void gestures() {
     check(!needsAugmentation("26.5.2") && needsAugmentation("27.0") && needsAugmentation("28.1"),
           "OS paths without block");
     rejects([] { needsAugmentation("garbage"); }, 1, "invalid OS");
+    for (auto version : {"26.6", "27", "27.0", "27.2.9"})
+        check(!needsTitleBarDrag(version), "preserve pre-27.3 native window moves");
+    for (auto version : {"27.3", "27.3.1", "27.10", "28.0"})
+        check(needsTitleBarDrag(version), "use Mission Control on 27.3 and newer");
+    rejects([] { needsTitleBarDrag("27.abc"); }, 1, "invalid minor version");
 }
 void focusFallback() {
     std::string display = "desktop-5-display";
@@ -133,6 +139,35 @@ void focusFallback() {
     }
     check(display == "new-focused-display" && cursorReads == 1,
           "fatal failures leave display routing untouched");
+}
+void missionControlCarry() {
+    const MovePlan plan{100, 11, 12};
+    int ticks = 0, submissions = 0, gestures = 0, focuses = 0;
+    MoveActions actions{
+        [&] { ++submissions; },
+        [&] {
+            if (ticks == 1)
+                return std::vector<uint64_t>{}; // temporarily unassigned during a drag
+            return std::vector<uint64_t>{ticks < 2 ? 11u : 12u};
+        },
+        [&] { return ticks < 4 ? 11u : 12u; },
+        [&] { ++gestures; },
+        [&] { ++focuses; },
+        [&] { return ticks * .01; },
+        [&] { ++ticks; }};
+    auto carry = [&] { carryWindow(plan, actions, MoveMethod::TitleBarDrag); };
+    carry();
+    check(submissions == 1 && ticks == 4 && gestures == 0 && focuses == 1,
+          "drag waits for display without posting a second switch");
+    actions.current = [] { return 11; };
+    rejects(carry, 75, "drag moved the window but the display did not follow");
+    actions.current = [] { return 13; };
+    rejects(carry, 75, "intervening third desktop");
+    actions.current = [] { return 12; };
+    actions.membership = [] { return std::vector<uint64_t>{11}; };
+    rejects(carry, 75, "display switched without the dragged window");
+    check(submissions == 4 && gestures == 0 && focuses == 1,
+          "failed drags never retry, switch again or steal focus");
 }
 void spacesAndMoves() {
     std::vector<Snapshot> displays{{"focused", {11, 12}, 0}, {"pointer", {21, 22, 23}, 1}};
@@ -238,6 +273,7 @@ int main() {
         gestures();
         focusFallback();
         spacesAndMoves();
+        missionControlCarry();
         std::cout << "Passed " << checks << " workspace checks; no windows moved.\n";
         std::cout << "Read-only move API probe: "
                   << (canMoveWindows() ? "available" : "unavailable") << "\n";

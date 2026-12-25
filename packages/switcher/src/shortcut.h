@@ -3,6 +3,7 @@
 #include <array>
 #include <compare>
 #include <string>
+#include <vector>
 
 namespace spacewing::switcher {
 enum Modifier : unsigned { Control = 1, Shift = 2, Option = 4, CommandKey = 8 };
@@ -47,5 +48,6 @@ inline constexpr std::array shortcutActions{
 using Shortcuts = std::array<Shortcut, shortcutActions.size()>;
 Shortcuts defaultShortcuts();
 void validateShortcuts(const Shortcuts &shortcuts);
+std::vector<Shortcut> openingChords(const Shortcuts &shortcuts);
 bool matchesShortcut(Shortcut shortcut, Key key, unsigned modifiers);
 } // namespace spacewing::switcher

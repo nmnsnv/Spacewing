@@ -179,6 +179,39 @@ Shortcuts withPrimary(Shortcut shortcut) {
     shortcuts[0] = shortcut;
     return shortcuts;
 }
+void listenerLifetime() {
+    const auto chords = openingChords(defaultShortcuts());
+    check(chords == std::vector<Shortcut>{parseShortcut("option+tab"),
+                                          parseShortcut("option+shift+tab"),
+                                          parseShortcut("option+grave"),
+                                          parseShortcut("option+shift+grave")},
+          "register only configured opening chords and Shift reversals");
+    Shortcuts custom{};
+    check(openingChords(custom).empty(), "no registration for cleared shortcuts");
+    custom[1] = parseShortcut("shift+a");
+    check(openingChords(custom) == std::vector<Shortcut>{custom[1]},
+          "required Shift does not register twice or reserve unmodified keys");
+    auto keyboard = configuredKeyboard();
+    check(!keyboard.needsListener(), "no idle keyboard tap");
+    for (auto chord : chords) {
+        auto decision = keyboard.open(chord);
+        check(decision.intent == ((chord.modifiers & Shift) ? Intent::Backward : Intent::Forward)
+                  && keyboard.needsListener(), "hotkey opens the session listener");
+        check(keyboard.handle({InputType::Modifiers}, false).intent == Intent::Commit &&
+                  !keyboard.needsListener(), "quick modifier release leaves no listener running");
+        check(!keyboard.handle({InputType::Up, chord.key}, false).consume,
+              "macOS gets the opening hotkey release");
+    }
+    keyboard.open(chords.front());
+    keyboard.handle(down(Key::Right), false);
+    keyboard.cancel();
+    check(keyboard.needsListener(), "keep listening until a consumed arrow is released");
+    keyboard.handle({InputType::Up, Key::Right}, false);
+    check(!keyboard.needsListener(), "detach after final paired release");
+    keyboard.open(chords.front());
+    keyboard.reset();
+    check(!keyboard.needsListener(), "sleep or tap timeout releases the listener");
+}
 void listLayout() {
     Controller controller;
     controller.setLayout(Layout::List);
@@ -705,6 +738,7 @@ void historyAndCancellation() {
 int main() {
     try {
         previewGridAndNavigation();
+        listenerLifetime();
         listLayout();
         selection();
         keyboard();

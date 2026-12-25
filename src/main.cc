@@ -1,4 +1,5 @@
 #include "config/config.h"
+#include "drag.h"
 #include "ipc/socket.h"
 #include "native.h"
 #include "platform/application.h"
@@ -38,8 +39,8 @@ int main(int argc, char **argv) {
                 throw;
             std::cout << "Resident: not running\nApp Accessibility: unknown (a CLI grant is not an "
                          "app grant)\n"
-                      << "macOS: " << workspace::osVersion() << "\nNative window move: "
-                      << (workspace::canMoveWindows() ? "available" : "unavailable") << "\n";
+                      << "macOS: " << workspace::osVersion() << "\n"
+                      << workspace::moveDiagnostics() << "\n";
             return 69;
         }
         std::cout << reply.output;
