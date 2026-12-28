@@ -2,6 +2,7 @@
 #include "cf_ref.h"
 #include "macos.h"
 #include "result.h"
+#include "types.h"
 #include <ApplicationServices/ApplicationServices.h>
 #include <functional>
 #include <optional>
@@ -18,6 +19,7 @@ struct Snapshot {
 Snapshot selectSnapshot(const std::vector<Snapshot> &displays, const std::string &requested);
 // An empty display selects the display containing the globally active Space.
 Snapshot snapshot(const std::string &display = {});
+std::optional<std::string> soleDisplay();
 std::string cursorDisplay();
 CGPoint displayCenter(const std::string &display);
 std::vector<uint64_t> windowSpaces(uint32_t window);
@@ -26,7 +28,8 @@ uint64_t activeSpaceID();
 std::optional<bool> spaceHasWindows(uint64_t space);
 std::string osVersion();
 bool needsAugmentation(const std::string &version);
-std::string diagnostics();
+std::string diagnostics(CarryOptions options);
+bool needsMoveWorkaround(const std::string &version);
 
 struct Window {
     uint32_t id = 0;
@@ -44,6 +47,11 @@ std::optional<Window> focusedWindow();
 void restoreFocus(const Window &window, bool forceRaise = false);
 bool canMoveWindows(bool fullscreenTarget = false);
 void submitWindowMove(uint32_t window, uint64_t space, bool fullscreenTarget = false);
+bool canAssignToSpace();
+bool canMoveSingleWindow(const Window &window);
+void moveSingleWindow(const Window &window, uint64_t space,
+                      const std::function<void()> &checkDestination);
+void requireMouseReleased();
 void activateEmptyDesktop(const std::string &display, uint64_t space);
 void observeWorkspace(const std::function<void()> &changed, const std::function<void()> &woke,
                       const std::function<void()> &displayChanged);

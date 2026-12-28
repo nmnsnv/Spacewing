@@ -10,6 +10,7 @@ namespace spacewing {
 struct Config {
     workspace::Shortcuts shortcuts;
     switcher::Options switcher;
+    workspace::CarryOptions carry;
 };
 std::string defaultConfig();
 Config parseConfig(const std::string &text);

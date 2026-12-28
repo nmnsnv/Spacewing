@@ -87,7 +87,9 @@ void configuration() {
                 }
             }, setting.editor);
             const auto roundTrip = parseConfig(editedConfig(defaultConfig(), changed));
-            check(roundTrip.shortcuts == changed.shortcuts && roundTrip.switcher == changed.switcher,
+            check(roundTrip.shortcuts == changed.shortcuts &&
+                      roundTrip.switcher == changed.switcher &&
+                      roundTrip.carry.fastSingleWindow == changed.carry.fastSingleWindow,
                   "the common serializer covers every setting without losing other fields");
         }
     }
@@ -113,6 +115,13 @@ void configuration() {
           "[shortcuts]\nleft='ctrl+left'\nleft='cmd+left'", "[shortcuts", "unknown=1\n[shortcuts]"})
         rejects([&] { parseConfig(text); }, 78, "invalid config");
     auto partial = parseConfig("[shortcuts]\nleft='ctrl+left'\n");
+    check(partial.carry.fastSingleWindow && packaged.carry.fastSingleWindow,
+          "legacy and new configs both prefer fast carry for single-window apps");
+    const auto disabled = "[shortcuts]\n[workspace]\nfast_single_window_carry=false\n";
+    check(!parseConfig(editedConfig(disabled, WorkspaceChords{})).carry.fastSingleWindow,
+          "editing shortcuts preserves carry preference");
+    rejects([] { parseConfig("[shortcuts]\n[workspace]\nfast_single_window_carry='yes'"); }, 78,
+            "invalid single-window carry setting");
     check(partial.shortcuts[0].enabled() && !partial.shortcuts[1].enabled(),
           "omitted actions disabled");
     const std::string source = "# Personal shortcuts — שלום\n[shortcuts]\nleft='ctrl+left' # Keep "

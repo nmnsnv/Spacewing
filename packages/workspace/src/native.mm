@@ -65,6 +65,56 @@ CFRef<CFArrayRef> memberships(CFArrayRef windows) {
         throw Error("Cannot read native window membership");
     return result;
 }
+using AssignToSpace = void (*)(uint32_t, pid_t, uint64_t);
+AssignToSpace assignToSpace() {
+    static const auto assign = []() -> AssignToSpace {
+        try {
+            return symbol<AssignToSpace>("SLSProcessAssignToSpace");
+        } catch (const Error &) {
+            return nullptr;
+        }
+    }();
+    return assign;
+}
+bool hasDesktopBinding(pid_t pid) {
+    CFRef<CFPropertyListRef> bindings(
+        CFPreferencesCopyAppValue(CFSTR("app-bindings"), CFSTR("com.apple.spaces")));
+    if (!bindings)
+        return false;
+    auto dictionary = cast<CFDictionaryRef>(bindings.get(), CFDictionaryGetTypeID());
+    @autoreleasepool {
+        NSString *bundle =
+            [NSRunningApplication runningApplicationWithProcessIdentifier:pid].bundleIdentifier;
+        return !dictionary || !bundle ||
+               CFDictionaryContainsKey(dictionary, (__bridge CFStringRef)bundle);
+    }
+}
+bool onlyWindowOnAnySpace(const Window &window) {
+    // AX can omit windows on other desktops. Check WindowServer too, including
+    // offscreen and minimized windows, without reading titles or window pixels.
+    CFRef<CFArrayRef> list(CGWindowListCopyWindowInfo(kCGWindowListOptionAll, kCGNullWindowID));
+    if (!list)
+        return false;
+    CFRef<CFMutableArrayRef> others(CFArrayCreateMutable(nullptr, 0, &kCFTypeArrayCallBacks));
+    bool found = false;
+    for (CFIndex i = 0; i < CFArrayGetCount(list.get()); ++i) {
+        auto info =
+            cast<CFDictionaryRef>(CFArrayGetValueAtIndex(list.get(), i), CFDictionaryGetTypeID());
+        if (number(get(info, kCGWindowOwnerPID)) != static_cast<uint64_t>(window.pid))
+            continue;
+        auto id = get(info, kCGWindowNumber);
+        if (number(id) == window.id) {
+            found = get(info, kCGWindowIsOnscreen) == kCFBooleanTrue &&
+                    number(get(info, kCGWindowLayer)) == 0;
+        } else {
+            CFArrayAppendValue(others.get(), id);
+        }
+    }
+    // AppKit creates auxiliary windows with no Space at all. An additional
+    // window on *any* Space rules out a process-wide assignment.
+    return found &&
+           (!CFArrayGetCount(others.get()) || !CFArrayGetCount(memberships(others.get()).get()));
+}
 uint32_t windowID(AXUIElementRef element) {
     static auto function = symbol<AXError (*)(AXUIElementRef, uint32_t *)>("_AXUIElementGetWindow");
     uint32_t id = 0;
@@ -157,6 +207,13 @@ Snapshot snapshot(const std::string &display) {
         throw Error("Active native Space is absent from topology", 75);
     }
     return selectSnapshot(displays, display);
+}
+std::optional<std::string> soleDisplay() {
+    CGDirectDisplayID displays[2];
+    uint32_t count = 0;
+    if (CGGetActiveDisplayList(2, displays, &count) != kCGErrorSuccess || count != 1 || !trusted())
+        return {};
+    return displayUUID(displays[0]);
 }
 std::string cursorDisplay() {
     CFRef<CGEventRef> event(CGEventCreate(nullptr));
@@ -262,7 +319,8 @@ static std::pair<int, int> systemVersion(const std::string &version) {
 bool needsAugmentation(const std::string &version) {
     return systemVersion(version) >= std::pair{27, 0};
 }
-bool needsTitleBarDrag(const std::string &version) {
+bool needsMoveWorkaround(const std::string &version) {
+    // The old per-window operations still resolve on 27.3 but do not move windows.
     return systemVersion(version) >= std::pair{27, 3};
 }
 std::optional<Window> focusedWindow() {
@@ -328,10 +386,10 @@ PointerRoute::~PointerRoute() {
     if (std::abs(position.x - routed_.x) < 1 && std::abs(position.y - routed_.y) < 1)
         CGWarpMouseCursorPosition(original_);
 }
-std::string diagnostics() {
-    std::string result =
-        "macOS: " + osVersion() + "\nAccessibility: " + (trusted() ? "granted" : "not granted") +
-        "\n" + moveDiagnostics() + "\n";
+std::string diagnostics(CarryOptions options) {
+    std::string result = "macOS: " + osVersion() +
+                         "\nAccessibility: " + (trusted() ? "granted" : "not granted") + "\n" +
+                         moveDiagnostics(options) + "\n";
     try {
         result += snapshot(cursorDisplay()).summary() + "\n";
     } catch (const std::exception &e) {
@@ -343,6 +401,49 @@ bool canMoveWindows(bool fullscreenTarget) {
     static void *library = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight",
                                   RTLD_LAZY | RTLD_GLOBAL);
     return library && BFCanMoveWindows(fullscreenTarget);
+}
+bool canAssignToSpace() { return assignToSpace() != nullptr; }
+void requireMouseReleased() {
+    for (auto button : {kCGMouseButtonLeft, kCGMouseButtonRight, kCGMouseButtonCenter})
+        if (CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, button))
+            throw Error("Release the mouse before carrying a window", 75);
+}
+bool canMoveSingleWindow(const Window &window) {
+    if (!canAssignToSpace() || window.pid <= 0 || !window.id || !window.element ||
+        window.fullscreen || hasDesktopBinding(window.pid))
+        return false;
+    try {
+        CFRef<AXUIElementRef> app(AXUIElementCreateApplication(window.pid));
+        AXUIElementSetMessagingTimeout(app.get(), 0.1);
+        CFTypeRef value = nullptr;
+        if (AXUIElementCopyAttributeValue(app.get(), kAXWindowsAttribute, &value) !=
+            kAXErrorSuccess)
+            return false;
+        CFRef<CFTypeRef> owner(value);
+        auto windows = cast<CFArrayRef>(value, CFArrayGetTypeID());
+        if (!windows || CFArrayGetCount(windows) != 1)
+            return false;
+        auto only =
+            cast<AXUIElementRef>(CFArrayGetValueAtIndex(windows, 0), AXUIElementGetTypeID());
+        return only && CFEqual(only, window.element.get()) && onlyWindowOnAnySpace(window);
+    } catch (const Error &) {
+        return false; // An incomplete inventory must never authorize an app-wide move.
+    }
+}
+void moveSingleWindow(const Window &window, uint64_t space,
+                      const std::function<void()> &checkDestination) {
+    auto focused = focusedWindow();
+    if (!focused || focused->id != window.id || focused->pid != window.pid ||
+        focused->display != window.display || !canMoveSingleWindow(*focused))
+        throw Error("Focused window or app window list changed before carrying", 75);
+    checkDestination();
+    requireMouseReleased();
+    const auto assign = assignToSpace();
+    const auto cid = connection();
+    // Issue both requests together. Clear the temporary assignment before
+    // observing membership or switching so future windows remain unpinned.
+    assign(cid, window.pid, space);
+    assign(cid, window.pid, 0);
 }
 void submitWindowMove(uint32_t window, uint64_t space, bool fullscreenTarget) {
     bool submitted = false;

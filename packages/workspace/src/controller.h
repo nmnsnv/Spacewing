@@ -7,6 +7,7 @@ namespace spacewing::workspace {
 struct FocusQueries {
     std::function<std::optional<Window>()> window = focusedWindow;
     std::function<std::string()> cursor = cursorDisplay;
+    std::function<std::optional<std::string>()> sole = soleDisplay;
 };
 std::optional<Window> resolveFocus(bool requireWindow, std::string &lastDisplay,
                                    const FocusQueries &queries = {});
@@ -24,7 +25,9 @@ struct MoveActions {
     std::function<double()> now;
     std::function<void()> wait;
 };
-enum class MoveMethod { Native, TitleBarDrag };
+enum class MoveMethod { Native, SingleWindow, TitleBarDrag };
+MoveMethod selectMoveMethod(const std::string &version, CarryOptions options, bool regularDesktops,
+                            const std::function<bool()> &canMoveSingle);
 void carryWindow(const MovePlan &plan, const MoveActions &actions,
                  MoveMethod method = MoveMethod::Native);
 struct Outcome {

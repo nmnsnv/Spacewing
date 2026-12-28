@@ -71,6 +71,17 @@ std::span<const SettingsSection> settingsSchema() {
                                      config.shortcuts[i] = workspace::parseShortcut(value);
                                  }}});
         }
+        SettingsSection carry{
+            "workspace",
+            "Carrying windows",
+            "On macOS 27.3 and later, apps with multiple windows still use the Mission Control "
+            "slide.",
+            false,
+            {{"fast_single_window_carry", "Use fast switching for apps with one window",
+              ToggleSetting{
+                  workspace::CarryOptions{}.fastSingleWindow,
+                  [](const Config &config) { return config.carry.fastSingleWindow; },
+                  [](Config &config, bool value) { config.carry.fastSingleWindow = value; }}}}};
         SettingsSection switcher{
             "switcher",
             "Window switching",
@@ -106,7 +117,7 @@ std::span<const SettingsSection> settingsSchema() {
              choice(&switcher::Options::layout,
                     std::array{EnumChoice{Layout::List, "list", "List — icons and titles"},
                                EnumChoice{Layout::Grid, "grid", "Grid — live previews"}})});
-        auto result = std::array{std::move(workspace), std::move(switcher)};
+        auto result = std::array{std::move(workspace), std::move(carry), std::move(switcher)};
         std::set<std::string> sections;
         for (const auto &section : result) {
             if (section.key.empty() || section.title.empty() ||

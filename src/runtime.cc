@@ -143,16 +143,16 @@ void Runtime::execute(Command command, std::function<void(Reply)> completion) {
         return;
     }
     try {
-        executor_->enqueue([this, command, completion] {
+        executor_->enqueue([this, command, completion, carry = active_.carry] {
             Outcome outcome;
             try {
                 if (command.name == "list")
                     outcome.reply.output = controller_.list();
                 else if (command.name == "doctor")
-                    outcome.reply.output = diagnostics();
+                    outcome.reply.output = diagnostics(carry);
                 else
-                    outcome =
-                        controller_.execute({command.action(), command.verify, command.dryRun});
+                    outcome = controller_.execute(
+                        {command.action(), command.verify, command.dryRun, carry});
             } catch (const std::exception &e) {
                 outcome.reply = failure(e);
             }

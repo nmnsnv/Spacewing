@@ -114,11 +114,15 @@ DesktopKey missionControlKey(int direction) {
     });
     return key;
 }
-std::string moveDiagnostics() {
-    if (!needsTitleBarDrag(osVersion()))
+std::string moveDiagnostics(CarryOptions options) {
+    if (!needsMoveWorkaround(osVersion()))
         return std::string("Native window move: ") +
                (canMoveWindows() ? "available" : "unavailable");
-    std::string result = "Window carry: Mission Control title-bar drag (regular desktops)";
+    std::string result = "Fast single-window carry: ";
+    result += !options.fastSingleWindow ? "disabled"
+              : canAssignToSpace()      ? "available"
+                                        : "unavailable";
+    result += "\nCarry fallback: Mission Control title-bar drag (regular desktops)";
     for (int direction : {-1, 1}) {
         result += direction < 0 ? "\nCarry left: " : "\nCarry right: ";
         try {
@@ -178,9 +182,7 @@ void dragToDesktop(const Window &window, CGPoint point, int direction, DesktopKe
         throw Error("Window or Mission Control shortcut changed before carrying", 75);
     checkDestination();
     const auto saved = cursor();
-    for (auto button : {kCGMouseButtonLeft, kCGMouseButtonRight, kCGMouseButtonCenter})
-        if (CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, button))
-            throw Error("Release the mouse before carrying a window", 75);
+    requireMouseReleased();
     if (CGWarpMouseCursorPosition(point) != kCGErrorSuccess)
         throw Error("Cannot reach window title bar");
     CGEventPost(kCGHIDEventTap, down.get());

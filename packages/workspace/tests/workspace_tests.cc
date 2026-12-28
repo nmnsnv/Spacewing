@@ -81,11 +81,29 @@ void gestures() {
     check(!needsAugmentation("26.5.2") && needsAugmentation("27.0") && needsAugmentation("28.1"),
           "OS paths without block");
     rejects([] { needsAugmentation("garbage"); }, 1, "invalid OS");
+    rejects([] { needsMoveWorkaround("27.abc"); }, 1, "invalid minor version");
+}
+void moveSelection() {
+    int inventoryChecks = 0;
+    auto single = [&] {
+        ++inventoryChecks;
+        return true;
+    };
     for (auto version : {"26.6", "27", "27.0", "27.2.9"})
-        check(!needsTitleBarDrag(version), "preserve pre-27.3 native window moves");
-    for (auto version : {"27.3", "27.3.1", "27.10", "28.0"})
-        check(needsTitleBarDrag(version), "use Mission Control on 27.3 and newer");
-    rejects([] { needsTitleBarDrag("27.abc"); }, 1, "invalid minor version");
+        check(selectMoveMethod(version, {}, false, single) == MoveMethod::Native,
+              "preserve pre-27.3 native window moves including fullscreen destinations");
+    rejects([&] { selectMoveMethod("27.3", {}, false, single); }, 1,
+            "modern moves require regular desktops");
+    check(selectMoveMethod("27.3.1", {false}, true, single) == MoveMethod::TitleBarDrag,
+          "disabling fast carry preserves Mission Control");
+    check(inventoryChecks == 0, "skip inventory when the fast path is disabled or unsupported");
+    for (auto version : {"27.3", "27.3.1", "27.10", "28.0"}) {
+        check(selectMoveMethod(version, {}, true, single) == MoveMethod::SingleWindow,
+              "prefer fast follow for a verified single window");
+        check(selectMoveMethod(version, {}, true, [] { return false; }) == MoveMethod::TitleBarDrag,
+              "leave sibling windows and uncertain inventories to the single-window drag");
+    }
+    check(inventoryChecks == 4, "verify eligibility before every fast move");
 }
 void focusFallback() {
     std::string display = "desktop-5-display";
@@ -97,7 +115,17 @@ void focusFallback() {
                          [&] {
                              ++cursorReads;
                              return "pointer-display";
-                         }};
+                         },
+                         [] { return std::optional<std::string>{}; }};
+    auto singleDisplay = queries;
+    singleDisplay.sole = [] { return "only-display"; };
+    std::string only;
+    check(!resolveFocus(false, only, singleDisplay) && only == "only-display" && !windowReads &&
+              !cursorReads,
+          "plain single-display actions avoid querying apps or the pointer for focus");
+    rejects([&] { resolveFocus(true, only, singleDisplay); }, 1,
+            "single-display carry still requires the real focused window");
+    windowReads = 0;
     check(!resolveFocus(false, display, queries) && display == "desktop-5-display",
           "missing native window ID preserves navigation on the last focused display");
     check(windowReads == 1 && cursorReads == 0, "focus fallback adds no retry or pointer query");
@@ -206,8 +234,15 @@ void spacesAndMoves() {
                             if (following)
                                 current = 12;
                         }};
-    carryWindow(plan, actions);
-    check(log == std::vector<std::string>{"move", "follow", "focus"}, "move, follow, focus order");
+    for (auto method : {MoveMethod::Native, MoveMethod::SingleWindow}) {
+        log.clear();
+        time = 0;
+        current = 11;
+        following = false;
+        carryWindow(plan, actions, method);
+        check(log == std::vector<std::string>{"move", "follow", "focus"},
+              "both fast paths move, follow once, then focus");
+    }
     log.clear();
     time = 0;
     current = 11;
@@ -243,14 +278,24 @@ void spacesAndMoves() {
     log.clear();
     time = 0;
     actions.membership = [] { return std::vector<uint64_t>{11}; };
-    rejects([&] { carryWindow(plan, actions); }, 75, "move timeout");
-    check(log == std::vector<std::string>{"move"}, "failed move never switches");
+    for (auto method : {MoveMethod::Native, MoveMethod::SingleWindow}) {
+        log.clear();
+        rejects([&] { carryWindow(plan, actions, method); }, 75, "move timeout");
+        check(log == std::vector<std::string>{"move"}, "failed move never switches");
+    }
     log.clear();
     time = 0;
     actions.membership = [] { return std::vector<uint64_t>{12}; };
     actions.current = [] { return 99; };
     rejects([&] { carryWindow(plan, actions); }, 75, "intervening switch");
     check(log == std::vector<std::string>{"move"}, "interruption never follows or focuses");
+    log.clear();
+    following = false;
+    actions.current = [&] { return following ? 99 : 11; };
+    rejects([&] { carryWindow(plan, actions, MoveMethod::SingleWindow); }, 75,
+            "another switch during fast follow");
+    check(time == 0 && log == std::vector<std::string>{"move", "follow"},
+          "unexpected desktop stops immediately without retry or focus theft");
     log.clear();
     time = 0;
     actions.current = [] { return 11; };
@@ -271,6 +316,7 @@ void spacesAndMoves() {
 int main() {
     try {
         gestures();
+        moveSelection();
         focusFallback();
         spacesAndMoves();
         missionControlCarry();

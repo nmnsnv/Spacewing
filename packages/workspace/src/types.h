@@ -27,9 +27,13 @@ inline int direction(Action action) {
     return action == Action::Left || action == Action::DragLeft ? -1 : 1;
 }
 
+struct CarryOptions {
+    bool fastSingleWindow = true;
+};
 struct Request {
     Action action = Action::Left;
     bool verify = false;
     bool dryRun = false;
+    CarryOptions carry{};
 };
 } // namespace spacewing::workspace

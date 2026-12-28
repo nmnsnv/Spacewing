@@ -36,12 +36,35 @@ the prompt. If the app is not listed, use **+** and select it in the build direc
 A permission granted to a terminal is not necessarily a grant to an app opened
 through Finder. Reloading config and running CLI commands do not trigger prompts.
 
-On macOS 27.3 and later, look for **System & App Protection Override** in
-**Privacy & Security**. macOS can show a live activity for keyboard, mouse or
-app access. See [Apple's guide to choosing which apps to allow](https://support.apple.com/en-us/149699).
-Spacewing queries the focused window for desktop actions and uses Accessibility to
-list windows and raise the selection when you invoke the picker. Screen Recording
-access is optional and used for live previews.
+### Why macOS shows “Accessed” next to Spacewing
+
+On macOS 27.3 and later, macOS reports use of Accessibility as a
+[Live Activity](https://support.apple.com/en-us/148830). Review the grant in
+**System Settings → Privacy & Security → System & App Protection Override**.
+The activity lists apps and input devices with timestamps. It doesn't identify
+the specific window, request or shortcut. The permission can allow much broader
+control than Spacewing uses. See [Apple's guide to choosing which apps to allow](https://support.apple.com/en-us/149699).
+
+- **Desktop shortcuts** on a single display can switch Spaces without asking
+  the frontmost app about its windows. With multiple displays, Spacewing
+  queries the focused window to choose the display. Carrying checks its ID,
+  fullscreen state and Space membership. Fast carry also checks the app's
+  window list and desktop assignment. The drag fallback checks title-bar
+  geometry and sends mouse and keyboard events. Both methods can restore focus.
+- **Window switching** can list several apps even when you pick just one.
+  Spacewing reads window titles, roles and minimized state for the picker and
+  can activate the selected app. Titles may contain a page or document name.
+  These queries don't read terminal output, web page bodies or file contents.
+- **Keyboard and mouse** covers synthetic input as well as input handling.
+  Spacewing registers specific hotkeys, posts desktop gestures and can move
+  the pointer. The picker temporarily listens for key codes and modifier changes.
+  Spacewing doesn't keep a log of typed text.
+- **Grid previews** use separate, optional Screen Recording access to show
+  live images of the listed windows. Those images can include visible content.
+  Choose **Window layout → List** to keep titles without capturing previews,
+  or disable **Enable window switcher** to skip the picker entirely.
+
+### Startup
 
 There is no login service or automatic startup. To select a different config:
 
@@ -190,6 +213,9 @@ left = "ctrl+shift+option+left"
 right = "ctrl+shift+option+right"
 drag_left = "ctrl+shift+cmd+left"
 drag_right = "ctrl+shift+cmd+right"
+
+[workspace]
+fast_single_window_carry = true
 
 [switcher]
 enabled = true
@@ -463,9 +489,9 @@ check whether another application owns a shortcut.
 Workspace commands return after observing the target native Space, or immediately
 at a boundary. The verify flag prints the native ID and dispatch/completion timings.
 These timings are **not** measurements of rendered pixels or input readiness.
-Dry-run checks the destination and prepares the gesture or checks the title bar
-and Mission Control shortcut. It leaves windows and the pointer in place and
-posts no events. It still needs Accessibility to identify focus.
+Dry-run reports which carry method would run. It prepares the gesture or checks
+the title bar and Mission Control shortcut. It leaves windows and the pointer in
+place and posts no events. Identifying the focused window requires Accessibility.
 
 Exit codes: 0 success/no-op, 1 platform error, 64 usage, 69 resident unavailable,
 75 timeout/interruption/busy, 77 permission denied, 78 configuration error.
@@ -494,20 +520,31 @@ CLI client does not need a separate grant.
 
 ### Carrying windows on macOS 27.3 and later
 
-The old WindowServer move operations still appear available on 27.3.1 but can
-leave the window on its original Space. Spacewing holds a clear point on the
-focused window's title bar and sends the configured Mission Control shortcut.
-It releases the mouse and restores the pointer unless you moved it. The desktop
-switch and move happen together, so a failed drag may leave the window behind.
-Spacewing verifies the result and never sends an extra switch to retry the drag.
+Spacewing uses the same fast gesture as a plain desktop switch when it can
+verify that the focused window is the app's only window on any Space. The
+old per-window move can silently fail on macOS 27.3.1. Instead, Spacewing
+briefly assigns the app to the destination, immediately clears the assignment,
+and checks that the window moved before switching. It checks both Accessibility
+and WindowServer for other windows, including ones on other desktops. The check
+and assignment are separate macOS calls. If an app creates another window at
+that instant, it could move too. To always use Mission Control on these versions,
+turn off **Use fast switching for apps with one window** in Settings or set
+`fast_single_window_carry = false` under `[workspace]`.
 
-Enable **Move left a space** and **Move right a space** under **System Settings →
+For apps with other windows, a Dock desktop assignment or an uncertain window
+list, Spacewing holds a clear title-bar point and sends the configured Mission
+Control shortcut. This fallback includes the macOS slide. It releases the
+mouse and restores the pointer unless you moved it. A failed drag may leave
+the window behind. Spacewing verifies the result and never sends a second
+switch to retry it.
+
+For the fallback, enable **Move left a space** and **Move right a space** under **System Settings →
 Keyboard → Keyboard Shortcuts → Mission Control**. Give each a modifier and a
-shortcut distinct from Spacewing's. Spacewing reads these settings on each carry.
-Run **./build/spacewing doctor** to check both directions and the last workspace
-error. A window needs a visible, accessible title bar. Release the mouse before
-using a carry shortcut. Only moves between neighboring regular desktops are
-supported on this path. Ordinary switching still includes fullscreen Spaces.
+shortcut distinct from Spacewing's. The fallback requires a visible, accessible
+title bar. Release the mouse before using a carry shortcut. Both methods support
+neighboring regular desktops. Ordinary switching still includes fullscreen Spaces.
+Run **./build/spacewing doctor** to check availability and
+**./build/spacewing right --drag-active --dry-run** to check a specific window.
 
 Earlier versions of macOS use the native move operation and follow only after
 the move succeeds. Regular windows can float over neighboring fullscreen apps
@@ -560,7 +597,10 @@ The following checks cover live behavior beyond the automated suite:
 4. Carry the terminal both ways and type immediately after landing. Check visual
    latency and keyboard focus; test two windows of the same app.
    On macOS 27.3 or later, check rapid carries in both directions with Terminal
-   and a browser. Confirm the window keeps its size and a fullscreen neighbor
+   and a browser. Check fast switching with just one window, then create a new
+   window on another desktop and check that it stays there during the fallback.
+   Turn off fast carry and verify that a single window also uses the fallback.
+   Confirm the window keeps its size and a fullscreen neighbor
    stops the carry. On earlier systems carry a regular window onto a fullscreen
    app's Space and back. With the fullscreen app focused, try carrying both ways
    and confirm the window and Space stay in place.
