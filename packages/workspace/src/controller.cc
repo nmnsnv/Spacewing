@@ -53,14 +53,18 @@ MoveMethod selectMoveMethod(const std::string &version, CarryOptions options, bo
         throw Error("Window carry on this macOS version requires two regular desktops");
     if (options.fastSingleWindow && canMoveSingle())
         return MoveMethod::SingleWindow;
-    return MoveMethod::TitleBarDrag;
+    if (options.fallback == CarryFallback::Backdrop)
+        return MoveMethod::BackdropDrag;
+    if (options.fallback == CarryFallback::Animated)
+        return MoveMethod::TitleBarDrag;
+    throw Error("Window carry skipped by Settings > Carrying windows > Without fast carry.");
 }
 void carryWindow(const MovePlan &plan, const MoveActions &actions, MoveMethod method) {
     actions.submit();
     const auto moveDeadline = actions.now() + 1;
     while (actions.membership() != std::vector<uint64_t>{plan.target}) {
         if (actions.now() >= moveDeadline) {
-            if (method == MoveMethod::TitleBarDrag)
+            if (isDrag(method))
                 throw Error("Mission Control did not carry the window; check its title bar and "
                             "Mission Control shortcuts",
                             75);
@@ -72,7 +76,7 @@ void carryWindow(const MovePlan &plan, const MoveActions &actions, MoveMethod me
     if (current == plan.source) {
         // The drag already requested a switch. Membership can settle before
         // the display catches up, so do not send a second desktop gesture.
-        if (method != MoveMethod::TitleBarDrag)
+        if (!isDrag(method))
             actions.follow();
     } else if (current != plan.target)
         throw Error("Window moved, but another desktop switch intervened; no extra gesture posted",
@@ -107,8 +111,9 @@ Outcome Controller::execute(const Request &request) {
     const auto version = osVersion();
     MoveMethod method = MoveMethod::Native;
     bool fullscreenTarget = false;
+    CGDirectDisplayID backdropDisplay{};
     DesktopKey key{};
-    CGPoint point{};
+    DragTarget held{};
     if (carries(request.action)) {
         if (!window)
             throw Error("No focused window to carry");
@@ -118,22 +123,26 @@ Outcome Controller::execute(const Request &request) {
         method =
             selectMoveMethod(version, request.carry, !fullscreenTarget && isDesktop(before.id()),
                              [&] { return canMoveSingleWindow(*window); });
-        if (method == MoveMethod::TitleBarDrag) {
+        if (isDrag(method)) {
             key = missionControlKey(direction(request.action));
-            point = titleBarPoint(*window, lastHold_);
+            held = dragTarget(*window, lastHold_);
+            if (method == MoveMethod::BackdropDrag)
+                backdropDisplay = backdropDisplayFor(before.display, held.point);
         } else if (method == MoveMethod::Native && !canMoveWindows(fullscreenTarget))
             throw Error("Native window move is unavailable for this destination; ordinary "
                         "switching is still available");
     }
-    const bool drag = method == MoveMethod::TitleBarDrag;
+    const bool drag = isDrag(method);
     const bool fastCarry = method == MoveMethod::SingleWindow;
     std::vector<CFRef<CGEventRef>> events;
     if (!drag)
         events = gestureEvents(direction(request.action), needsAugmentation(version),
                                naturalScrolling());
     if (request.dryRun) {
-        std::string prepared = drag ? "Mission Control title-bar drag"
+        std::string prepared = drag ? "animated Mission Control title-bar drag"
                                     : std::to_string(events.size()) + " events prepared";
+        if (method == MoveMethod::BackdropDrag)
+            prepared = "Mission Control title-bar drag with a stationary background";
         if (fastCarry)
             prepared = "fast single-window carry, " + prepared;
         outcome.reply.output =
@@ -163,14 +172,22 @@ Outcome Controller::execute(const Request &request) {
     if (carries(request.action)) {
         // A window can retain AX focus while being behind the fullscreen app.
         const MovePlan plan{window->id, before.id(), *target};
+        std::optional<CarryBackdrop> backdrop;
         auto revalidate = [&] {
             checkDestination();
             validateMove(plan, windowSpaces(window->id), window->fullscreen);
+            if (backdrop)
+                backdrop->requireVisible();
         };
         auto submit = [&] {
             if (drag) {
-                lastHold_ = point;
-                dragToDesktop(*window, point, direction(request.action), key, revalidate);
+                if (method == MoveMethod::BackdropDrag) {
+                    requireMouseReleased();
+                    revalidate();
+                    backdrop.emplace(backdropDisplay, window->id, held.bounds);
+                }
+                lastHold_ = held.point;
+                dragToDesktop(*window, held, direction(request.action), key, revalidate);
                 outcome.postMilliseconds = (now() - start) * 1000;
             } else if (fastCarry) {
                 moveSingleWindow(*window, *target, revalidate);
@@ -181,7 +198,11 @@ Outcome Controller::execute(const Request &request) {
         carryWindow(plan,
                     {submit, [&] { return windowSpaces(window->id); },
                      [&] { return snapshot(before.display).id(); }, post,
-                     [&] { restoreFocus(*window, fullscreenTarget); }, now, waitObservation},
+                     [&] {
+                         backdrop.reset();
+                         restoreFocus(*window, fullscreenTarget);
+                     },
+                     now, waitObservation},
                     method);
     } else {
         post();

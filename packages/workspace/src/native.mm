@@ -10,6 +10,22 @@
 #include <sstream>
 #include <sys/sysctl.h>
 
+// Mission Control can briefly reorder windows on landing. Leave the held
+// window visible even if the panel comes to the front for one frame.
+@interface SpacewingCarryBackground : NSView
+@property(nonatomic) NSRect opening;
+@end
+@implementation SpacewingCarryBackground
+- (BOOL)isFlipped {
+    return YES;
+}
+- (void)drawRect:(NSRect)rect {
+    [NSColor.underPageBackgroundColor setFill];
+    NSRectFill(rect);
+    NSRectFillUsingOperation(self.opening, NSCompositingOperationClear);
+}
+@end
+
 namespace spacewing::workspace {
 namespace {
 template <typename T> T symbol(const char *name) {
@@ -25,6 +41,21 @@ template <typename T> T symbol(const char *name) {
 uint32_t connection() {
     static auto function = symbol<uint32_t (*)()>("SLSMainConnectionID");
     return function();
+}
+// An AppKit panel that joins all Spaces still slides with the source desktop.
+// Keep only our own panel in a temporary, unmanaged Space. Resolve the entire
+// API, including cleanup, before creating anything.
+struct BackdropAPI {
+    uint64_t (*create)(uint32_t, int, CFDictionaryRef) = symbol<decltype(create)>("SLSSpaceCreate");
+    void (*destroy)(uint32_t, uint64_t) = symbol<decltype(destroy)>("SLSSpaceDestroy");
+    void (*level)(uint32_t, uint64_t, int) = symbol<decltype(level)>("SLSSpaceSetAbsoluteLevel");
+    void (*show)(uint32_t, CFArrayRef) = symbol<decltype(show)>("SLSShowSpaces");
+    void (*attach)(uint32_t, uint64_t, CFArrayRef,
+                   uint32_t) = symbol<decltype(attach)>("SLSSpaceAddWindowsAndRemoveFromSpaces");
+};
+const BackdropAPI &backdropAPI() {
+    static const BackdropAPI api;
+    return api;
 }
 template <typename T> T cast(CFTypeRef value, CFTypeID type) {
     return value && CFGetTypeID(value) == type ? static_cast<T>(value) : nullptr;
@@ -408,6 +439,105 @@ void requireMouseReleased() {
         if (CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, button))
             throw Error("Release the mouse before carrying a window", 75);
 }
+void requireBackdropSupport() { backdropAPI(); }
+CGDirectDisplayID backdropDisplayFor(const std::string &display, CGPoint titleBar) {
+    requireBackdropSupport();
+    CGDirectDisplayID id = 0;
+    uint32_t count = 0;
+    if (CGGetDisplaysWithPoint(titleBar, 1, &id, &count) != kCGErrorSuccess || count != 1 ||
+        (display != "Main" && displayUUID(id) != display))
+        throw Error("Cannot locate the title bar on the focused display", 75);
+    return id;
+}
+
+struct CarryBackdrop::Impl {
+    const uint32_t cid = connection();
+    uint64_t space = 0;
+    NSPanel *panel = nil;
+    CGDirectDisplayID display = 0;
+
+    ~Impl() {
+        [panel orderOut:nil];
+        [panel close];
+        if (space)
+            backdropAPI().destroy(cid, space);
+    }
+};
+
+CarryBackdrop::CarryBackdrop(CGDirectDisplayID display, uint32_t window, CGRect bounds) {
+    mainSync([&] {
+        NSScreen *target = nil;
+        for (NSScreen *screen in NSScreen.screens)
+            if ([screen.deviceDescription[@"NSScreenNumber"] unsignedIntValue] == display)
+                target = screen;
+        if (!target)
+            throw Error("Display disconnected before carrying", 75);
+
+        const auto &api = backdropAPI();
+        // Keep the partial construction on the main thread for error cleanup.
+        auto state = std::make_unique<Impl>();
+        state->display = display;
+        const auto cid = state->cid;
+        constexpr int unmanaged = 1;
+        state->space = api.create(cid, unmanaged, nullptr);
+        if (!state->space)
+            throw Error("Cannot create the stationary background", 75);
+        api.level(cid, state->space, NSNormalWindowLevel);
+        api.show(cid, (__bridge CFArrayRef) @[ @(state->space) ]);
+
+        auto frame = target.frame;
+        NSPanel *panel = [[NSPanel alloc]
+            initWithContentRect:frame
+                      styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
+                        backing:NSBackingStoreBuffered
+                          defer:NO];
+        state->panel = panel;
+        panel.identifier = @"spacewing.carry.backdrop";
+        panel.releasedWhenClosed = NO;
+        panel.animationBehavior = NSWindowAnimationBehaviorNone;
+        panel.collectionBehavior =
+            NSWindowCollectionBehaviorStationary | NSWindowCollectionBehaviorIgnoresCycle;
+        panel.level = NSNormalWindowLevel;
+        panel.opaque = NO;
+        panel.backgroundColor = NSColor.clearColor;
+        panel.ignoresMouseEvents = YES;
+        panel.hidesOnDeactivate = NO;
+        panel.hasShadow = NO;
+        auto view = [[SpacewingCarryBackground alloc]
+            initWithFrame:NSMakeRect(0, 0, frame.size.width, frame.size.height)];
+        const auto origin = CGDisplayBounds(display).origin;
+        view.opening = CGRectOffset(bounds, -origin.x, -origin.y);
+        panel.contentView = view;
+        [panel setFrame:frame display:YES];
+        [panel orderWindow:NSWindowBelow relativeTo:window];
+        [panel display];
+        if (!panel.visible || panel.windowNumber <= 0 || !NSEqualRects(panel.frame, frame))
+            throw Error("Cannot show the stationary background", 75);
+        api.attach(cid, state->space, (__bridge CFArrayRef) @[ @(panel.windowNumber) ], 0x7);
+        if (!windowSpaces(panel.windowNumber).empty())
+            throw Error("The background is still attached to a desktop", 75);
+
+        // A slow AX or WindowServer query must not leave the desktop covered.
+        __weak NSPanel *weakPanel = panel;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+          [weakPanel orderOut:nil];
+        });
+        impl_ = std::move(state);
+    });
+}
+CarryBackdrop::~CarryBackdrop() {
+    mainSync([&] { impl_.reset(); });
+}
+void CarryBackdrop::requireVisible() const {
+    mainSync([&] {
+        auto panel = impl_->panel;
+        auto screen = panel.screen;
+        if (!panel.visible || !NSEqualRects(panel.frame, screen.frame) ||
+            [screen.deviceDescription[@"NSScreenNumber"] unsignedIntValue] != impl_->display)
+            throw Error("The stationary background disappeared before switching", 75);
+    });
+}
+
 bool canMoveSingleWindow(const Window &window) {
     if (!canAssignToSpace() || window.pid <= 0 || !window.id || !window.element ||
         window.fullscreen || hasDesktopBinding(window.pid))

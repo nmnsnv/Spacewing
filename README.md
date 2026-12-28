@@ -216,6 +216,7 @@ drag_right = "ctrl+shift+cmd+right"
 
 [workspace]
 fast_single_window_carry = true
+carry_fallback = "backdrop" # Also accepts "animated" or "skip".
 
 [switcher]
 enabled = true
@@ -515,7 +516,7 @@ CLI client does not need a separate grant.
 - Carrying a fullscreen window is unsupported. Its window and Space stay in place.
 - Gestures follow the pointer at the macOS level. Spacewing temporarily routes it
   to the chosen display when necessary and restores it unless you moved it yourself.
-- The resident stays windowless. Settings runs in an on-demand helper, so empty
+- The resident has no regular windows. Settings runs in a separate helper, so empty
   desktop handling does not bring the settings window forward.
 
 ### Carrying windows on macOS 27.3 and later
@@ -527,28 +528,46 @@ briefly assigns the app to the destination, immediately clears the assignment,
 and checks that the window moved before switching. It checks both Accessibility
 and WindowServer for other windows, including ones on other desktops. The check
 and assignment are separate macOS calls. If an app creates another window at
-that instant, it could move too. To always use Mission Control on these versions,
-turn off **Use fast switching for apps with one window** in Settings or set
-`fast_single_window_carry = false` under `[workspace]`.
+that instant, it could move too.
 
-For apps with other windows, a Dock desktop assignment or an uncertain window
-list, Spacewing holds a clear title-bar point and sends the configured Mission
-Control shortcut. This fallback includes the macOS slide. It releases the
-mouse and restores the pointer unless you moved it. A failed drag may leave
-the window behind. Spacewing verifies the result and never sends a second
-switch to retry it.
+Apps with additional windows, a Dock desktop assignment or an uncertain window
+list use the fallback. A window on another desktop can count even if only one
+is visible. Choose **Settings → Carrying windows → Without fast carry** or set
+`carry_fallback` under `[workspace]`.
 
-For the fallback, enable **Move left a space** and **Move right a space** under **System Settings →
-Keyboard → Keyboard Shortcuts → Mission Control**. Give each a modifier and a
-shortcut distinct from Spacewing's. The fallback requires a visible, accessible
-title bar. Release the mouse before using a carry shortcut. Both methods support
-neighboring regular desktops. Ordinary switching still includes fullscreen Spaces.
-Run **./build/spacewing doctor** to check availability and
-**./build/spacewing right --drag-active --dry-run** to check a specific window.
+| Setting | Behavior when fast carry is unavailable |
+| --- | --- |
+| `"backdrop"` (default) | Keep the focused window visible against a plain background while Mission Control switches desktops. |
+| `"animated"` | Show the usual Mission Control slide. |
+| `"skip"` | Leave the window and desktop in place. The menu status and CLI explain the skip. |
+
+Turning off **Use fast switching for apps with one window** selects the fallback
+for every carry on these versions. Existing configs without `carry_fallback`
+use `"backdrop"`.
+
+The plain background hides the slide on the focused display. The switch still
+takes a fraction of a second. Spacewing puts a temporary, click-through panel
+behind the window in an unmanaged Space. It captures no images. The panel
+disappears on landing, on error or after one second. If the panel cannot be
+set up, the move stops before sending input. With shared Spaces, other displays
+can still slide.
+
+Both drag modes hold a clear title-bar point and send your configured Mission
+Control shortcut. Spacewing releases the mouse and restores the pointer unless
+you moved it. A failed drag may leave the window behind. Spacewing verifies
+the result and never sends a second switch to retry it.
+
+For either drag mode, enable **Move left a space** and **Move right a space**
+under **System Settings → Keyboard → Keyboard Shortcuts → Mission Control**.
+Give each a modifier and a shortcut distinct from Spacewing's. A drag requires
+a visible, accessible title bar. Release the mouse before using a carry shortcut.
+Carrying supports neighboring regular desktops. Ordinary switching still
+includes fullscreen Spaces. Run **./build/spacewing doctor** for availability
+and **./build/spacewing right --drag-active --dry-run** to check a specific window.
 
 Earlier versions of macOS use the native move operation and follow only after
 the move succeeds. Regular windows can float over neighboring fullscreen apps
-and be carried back out on that path. Both methods work with SIP enabled and
+and be carried back out on that path. All carry methods work with SIP enabled and
 require no screen capture access.
 
 ## Validation
@@ -579,6 +598,8 @@ retention. Exhaustive key/modifier checks ensure an unconfigured or cleared swit
 cannot intercept hidden bindings.
 Settings form tests verify a matching editable control for every registered file
 setting, every dropdown choice, shortcut recorder tags, and file round-trips.
+On macOS 27.3 and later, the backdrop test uses transparent panels to check
+that an interruption or timeout clears the background without switching desktops.
 Native preview tests check layout, highlight updates, and cancellation without
 taking focus. A separate live-capture test uses only its own temporary window and
 skips when Screen Recording access has not already been granted. Neither test
@@ -599,6 +620,9 @@ The following checks cover live behavior beyond the automated suite:
    On macOS 27.3 or later, check rapid carries in both directions with Terminal
    and a browser. Check fast switching with just one window, then create a new
    window on another desktop and check that it stays there during the fallback.
+   Confirm the focused window stays visible and the plain background stays fixed
+   until landing. Interrupt a carry and verify the panel disappears. Check that
+   the animated option shows the slide and skip leaves both desktops unchanged.
    Turn off fast carry and verify that a single window also uses the fallback.
    Confirm the window keeps its size and a fullscreen neighbor
    stops the carry. On earlier systems carry a regular window onto a fullscreen

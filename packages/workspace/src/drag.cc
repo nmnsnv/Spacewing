@@ -122,7 +122,18 @@ std::string moveDiagnostics(CarryOptions options) {
     result += !options.fastSingleWindow ? "disabled"
               : canAssignToSpace()      ? "available"
                                         : "unavailable";
-    result += "\nCarry fallback: Mission Control title-bar drag (regular desktops)";
+    if (options.fallback == CarryFallback::Skip)
+        return result + "\nCarry fallback: skip the move";
+    if (options.fallback == CarryFallback::Backdrop) {
+        result += "\nCarry fallback: Mission Control with a stationary background";
+        try {
+            requireBackdropSupport();
+        } catch (const Error &error) {
+            return result + "\n" + error.what();
+        }
+    } else {
+        result += "\nCarry fallback: animated Mission Control title-bar drag (regular desktops)";
+    }
     for (int direction : {-1, 1}) {
         result += direction < 0 ? "\nCarry left: " : "\nCarry right: ";
         try {
@@ -135,7 +146,7 @@ std::string moveDiagnostics(CarryOptions options) {
     return result;
 }
 
-CGPoint titleBarPoint(const Window &window, std::optional<CGPoint> previous) {
+DragTarget dragTarget(const Window &window, std::optional<CGPoint> previous) {
     auto bounds = frame(window.element.get());
     auto usable = [&](CGPoint point) {
         // AppKit can zoom on two quick holds at the same location even when
@@ -152,7 +163,7 @@ CGPoint titleBarPoint(const Window &window, std::optional<CGPoint> previous) {
             for (double offset : {8., 20.}) {
                 CGPoint point{CGRectGetMaxX(button) + 9, CGRectGetMinY(bounds) + offset};
                 if (usable(point))
-                    return point;
+                    return {point, bounds};
             }
         }
     }
@@ -160,13 +171,14 @@ CGPoint titleBarPoint(const Window &window, std::optional<CGPoint> previous) {
         CGPoint point{bounds.origin.x + std::floor(bounds.size.width * fraction),
                       bounds.origin.y + 8};
         if (point.x >= bounds.origin.x + 90 && usable(point))
-            return point;
+            return {point, bounds};
     }
     throw Error("No clear title bar on the focused window; no drag started");
 }
 
-void dragToDesktop(const Window &window, CGPoint point, int direction, DesktopKey key,
+void dragToDesktop(const Window &window, DragTarget target, int direction, DesktopKey key,
                    const std::function<void()> &checkDestination) {
+    const auto point = target.point;
     auto down = tagged(
         CGEventCreateMouseEvent(nullptr, kCGEventLeftMouseDown, point, kCGMouseButtonLeft), 0);
     auto up =
@@ -177,8 +189,9 @@ void dragToDesktop(const Window &window, CGPoint point, int direction, DesktopKe
     auto release = tagged(CGEventCreateKeyboardEvent(nullptr, key.code, false), key.flags);
     auto focused = focusedWindow();
     if (!focused || focused->id != window.id || focused->pid != window.pid || focused->fullscreen ||
-        !clearTitleBar(*focused, point, frame(focused->element.get())) ||
-        missionControlKey(direction) != key)
+        focused->display != window.display ||
+        !CGRectEqualToRect(frame(focused->element.get()), target.bounds) ||
+        !clearTitleBar(*focused, point, target.bounds) || missionControlKey(direction) != key)
         throw Error("Window or Mission Control shortcut changed before carrying", 75);
     checkDestination();
     const auto saved = cursor();

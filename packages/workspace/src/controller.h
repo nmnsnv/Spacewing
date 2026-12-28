@@ -25,7 +25,10 @@ struct MoveActions {
     std::function<double()> now;
     std::function<void()> wait;
 };
-enum class MoveMethod { Native, SingleWindow, TitleBarDrag };
+enum class MoveMethod { Native, SingleWindow, BackdropDrag, TitleBarDrag };
+inline bool isDrag(MoveMethod method) {
+    return method == MoveMethod::BackdropDrag || method == MoveMethod::TitleBarDrag;
+}
 MoveMethod selectMoveMethod(const std::string &version, CarryOptions options, bool regularDesktops,
                             const std::function<bool()> &canMoveSingle);
 void carryWindow(const MovePlan &plan, const MoveActions &actions,

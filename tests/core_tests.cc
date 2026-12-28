@@ -88,14 +88,14 @@ void configuration() {
             }, setting.editor);
             const auto roundTrip = parseConfig(editedConfig(defaultConfig(), changed));
             check(roundTrip.shortcuts == changed.shortcuts &&
-                      roundTrip.switcher == changed.switcher &&
-                      roundTrip.carry.fastSingleWindow == changed.carry.fastSingleWindow,
+                      roundTrip.switcher == changed.switcher && roundTrip.carry == changed.carry,
                   "the common serializer covers every setting without losing other fields");
         }
     }
     const auto packagedText = readFile(SPACEWING_DEFAULT_CONFIG_PATH);
     const auto packaged = parseConfig(packagedText);
-    check(packaged.shortcuts == defaults.shortcuts && packaged.switcher == defaults.switcher,
+    check(packaged.shortcuts == defaults.shortcuts && packaged.switcher == defaults.switcher &&
+              packaged.carry == defaults.carry,
           "packaged default configuration matches the registered action defaults");
     for (const auto &action : switcher::shortcutActions)
         check(packagedText.find(std::string("\n") + action.setting + " =") != std::string::npos,
@@ -117,9 +117,18 @@ void configuration() {
     auto partial = parseConfig("[shortcuts]\nleft='ctrl+left'\n");
     check(partial.carry.fastSingleWindow && packaged.carry.fastSingleWindow,
           "legacy and new configs both prefer fast carry for single-window apps");
+    check(partial.carry.fallback == CarryFallback::Backdrop &&
+              packaged.carry.fallback == CarryFallback::Backdrop,
+          "legacy and new configs carry multi-window apps with a stationary background");
     const auto disabled = "[shortcuts]\n[workspace]\nfast_single_window_carry=false\n";
-    check(!parseConfig(editedConfig(disabled, WorkspaceChords{})).carry.fastSingleWindow,
-          "editing shortcuts preserves carry preference");
+    check(parseConfig(disabled).carry.fallback == CarryFallback::Backdrop,
+          "a legacy fast carry opt-out still moves windows");
+    const auto animated = std::string(disabled) + "carry_fallback='animated'\n";
+    check(parseConfig(editedConfig(animated, WorkspaceChords{})).carry ==
+              CarryOptions{false, CarryFallback::Animated},
+          "editing shortcuts preserves both carry preferences");
+    rejects([] { parseConfig("[shortcuts]\n[workspace]\ncarry_fallback='yes'"); }, 78,
+            "invalid carry fallback");
     rejects([] { parseConfig("[shortcuts]\n[workspace]\nfast_single_window_carry='yes'"); }, 78,
             "invalid single-window carry setting");
     check(partial.shortcuts[0].enabled() && !partial.shortcuts[1].enabled(),

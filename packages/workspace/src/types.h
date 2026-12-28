@@ -27,8 +27,11 @@ inline int direction(Action action) {
     return action == Action::Left || action == Action::DragLeft ? -1 : 1;
 }
 
+enum class CarryFallback { Backdrop, Animated, Skip };
 struct CarryOptions {
     bool fastSingleWindow = true;
+    CarryFallback fallback = CarryFallback::Backdrop;
+    bool operator==(const CarryOptions &) const = default;
 };
 struct Request {
     Action action = Action::Left;

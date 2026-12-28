@@ -120,7 +120,8 @@ void verify(const char *renderPath) {
             check(!((NSButton *)child).enabled, "invalid config must disable Record and Clear too");
     form.load(defaults, true);
     const auto read = form.read();
-    check(read.shortcuts == defaults.shortcuts && read.switcher == defaults.switcher,
+    check(read.shortcuts == defaults.shortcuts && read.switcher == defaults.switcher &&
+              read.carry == defaults.carry,
           "loading and saving all controls preserves the full configuration");
     if (renderPath) {
         auto window = [[NSWindow alloc] initWithContentRect:form.view().frame

@@ -94,16 +94,33 @@ void moveSelection() {
               "preserve pre-27.3 native window moves including fullscreen destinations");
     rejects([&] { selectMoveMethod("27.3", {}, false, single); }, 1,
             "modern moves require regular desktops");
-    check(selectMoveMethod("27.3.1", {false}, true, single) == MoveMethod::TitleBarDrag,
-          "disabling fast carry preserves Mission Control");
+    check(selectMoveMethod("27.3.1", {false}, true, single) == MoveMethod::BackdropDrag,
+          "disabling fast carry still moves the window with a stationary background");
+    check(selectMoveMethod("27.3.1", {false, CarryFallback::Animated}, true, single) ==
+              MoveMethod::TitleBarDrag,
+          "explicitly allow just the animated method");
+    rejects([&] { selectMoveMethod("27.3.1", {false, CarryFallback::Skip}, true, single); }, 1,
+            "disabling both methods must not start a move");
     check(inventoryChecks == 0, "skip inventory when the fast path is disabled or unsupported");
     for (auto version : {"27.3", "27.3.1", "27.10", "28.0"}) {
         check(selectMoveMethod(version, {}, true, single) == MoveMethod::SingleWindow,
               "prefer fast follow for a verified single window");
-        check(selectMoveMethod(version, {}, true, [] { return false; }) == MoveMethod::TitleBarDrag,
-              "leave sibling windows and uncertain inventories to the single-window drag");
+        auto multiple = [] { return false; };
+        check(selectMoveMethod(version, {}, true, multiple) == MoveMethod::BackdropDrag,
+              "default carries only the focused window with a stationary background");
+        rejects([&] { selectMoveMethod(version, {true, CarryFallback::Skip}, true, multiple); }, 1,
+                "explicit skip blocks a drag for multi-window or uncertain inventories");
+        check(selectMoveMethod(version, {true, CarryFallback::Skip}, true, single) ==
+                  MoveMethod::SingleWindow,
+              "skipping the fallback preserves fast carry");
+        check(selectMoveMethod(version, {true, CarryFallback::Animated}, true, multiple) ==
+                  MoveMethod::TitleBarDrag,
+              "only an explicit opt-in permits the Mission Control slide");
+        check(selectMoveMethod(version, {true, CarryFallback::Animated}, true, single) ==
+                  MoveMethod::SingleWindow,
+              "allowing animation does not override a safe fast move");
     }
-    check(inventoryChecks == 4, "verify eligibility before every fast move");
+    check(inventoryChecks == 12, "verify eligibility before every fast move");
 }
 void focusFallback() {
     std::string display = "desktop-5-display";
@@ -168,7 +185,7 @@ void focusFallback() {
     check(display == "new-focused-display" && cursorReads == 1,
           "fatal failures leave display routing untouched");
 }
-void missionControlCarry() {
+void missionControlCarry(MoveMethod method) {
     const MovePlan plan{100, 11, 12};
     int ticks = 0, submissions = 0, gestures = 0, focuses = 0;
     MoveActions actions{
@@ -183,7 +200,7 @@ void missionControlCarry() {
         [&] { ++focuses; },
         [&] { return ticks * .01; },
         [&] { ++ticks; }};
-    auto carry = [&] { carryWindow(plan, actions, MoveMethod::TitleBarDrag); };
+    auto carry = [&] { carryWindow(plan, actions, method); };
     carry();
     check(submissions == 1 && ticks == 4 && gestures == 0 && focuses == 1,
           "drag waits for display without posting a second switch");
@@ -319,7 +336,8 @@ int main() {
         moveSelection();
         focusFallback();
         spacesAndMoves();
-        missionControlCarry();
+        missionControlCarry(MoveMethod::TitleBarDrag);
+        missionControlCarry(MoveMethod::BackdropDrag);
         std::cout << "Passed " << checks << " workspace checks; no windows moved.\n";
         std::cout << "Read-only move API probe: "
                   << (canMoveWindows() ? "available" : "unavailable") << "\n";

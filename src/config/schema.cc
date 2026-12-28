@@ -10,23 +10,26 @@ template <typename T> struct EnumChoice {
     const char *key;
     const char *label;
 };
-template <typename T, size_t N>
-ChoiceSetting choice(T switcher::Options::*member, std::array<EnumChoice<T>, N> choices) {
-    auto read = [member, choices](const Config &config) -> std::string {
+template <typename Options, typename T, size_t N>
+ChoiceSetting choice(Options Config::*section, T Options::*member,
+                     std::array<EnumChoice<T>, N> choices) {
+    auto read = [section, member, choices](const Config &config) -> std::string {
         for (const auto &item : choices)
-            if (config.switcher.*member == item.value)
+            if ((config.*section).*member == item.value)
                 return item.key;
         throw std::logic_error("Setting value has no declared choice");
     };
-    ChoiceSetting result{
-        {}, read(Config{}), read, [member, choices](Config &config, const std::string &value) {
-            for (const auto &item : choices)
-                if (value == item.key) {
-                    config.switcher.*member = item.value;
-                    return;
-                }
-            throw std::logic_error("Undeclared setting choice");
-        }};
+    ChoiceSetting result{{},
+                         read(Config{}),
+                         read,
+                         [section, member, choices](Config &config, const std::string &value) {
+                             for (const auto &item : choices)
+                                 if (value == item.key) {
+                                     (config.*section).*member = item.value;
+                                     return;
+                                 }
+                             throw std::logic_error("Undeclared setting choice");
+                         }};
     for (const auto &item : choices)
         result.choices.push_back({item.key, item.label});
     return result;
@@ -71,17 +74,25 @@ std::span<const SettingsSection> settingsSchema() {
                                      config.shortcuts[i] = workspace::parseShortcut(value);
                                  }}});
         }
+        using workspace::CarryFallback;
         SettingsSection carry{
             "workspace",
             "Carrying windows",
-            "On macOS 27.3 and later, apps with multiple windows still use the Mission Control "
-            "slide.",
+            "On macOS 27.3+, a plain background hides the slide while Mission Control switches "
+            "desktops.",
             false,
             {{"fast_single_window_carry", "Use fast switching for apps with one window",
               ToggleSetting{
                   workspace::CarryOptions{}.fastSingleWindow,
                   [](const Config &config) { return config.carry.fastSingleWindow; },
-                  [](Config &config, bool value) { config.carry.fastSingleWindow = value; }}}}};
+                  [](Config &config, bool value) { config.carry.fastSingleWindow = value; }}},
+             {"carry_fallback", "Without fast carry",
+              choice(
+                  &Config::carry, &workspace::CarryOptions::fallback,
+                  std::array{
+                      EnumChoice{CarryFallback::Backdrop, "backdrop", "Show a plain background"},
+                      EnumChoice{CarryFallback::Animated, "animated", "Show Mission Control slide"},
+                      EnumChoice{CarryFallback::Skip, "skip", "Skip the move"}})}}};
         SettingsSection switcher{
             "switcher",
             "Window switching",
@@ -109,12 +120,12 @@ std::span<const SettingsSection> settingsSchema() {
         switcher.settings.push_back(
             {"scope", "Window scope",
              choice(
-                 &switcher::Options::scope,
+                 &Config::switcher, &switcher::Options::scope,
                  std::array{EnumChoice{Scope::CurrentDesktop, "current-desktop", "Current desktop"},
                             EnumChoice{Scope::AllDesktops, "all-desktops", "All desktops"}})});
         switcher.settings.push_back(
             {"layout", "Window layout",
-             choice(&switcher::Options::layout,
+             choice(&Config::switcher, &switcher::Options::layout,
                     std::array{EnumChoice{Layout::List, "list", "List — icons and titles"},
                                EnumChoice{Layout::Grid, "grid", "Grid — live previews"}})});
         auto result = std::array{std::move(workspace), std::move(carry), std::move(switcher)};
